@@ -548,7 +548,7 @@ void whpx_set_registers(CPUState *cpu, WHPXStateLevel level)
     }
 
     /* Reset hypervisor-owned TSC deadline. */
-    if (level == WHPX_LEVEL_RESET_STATE) {
+    if (level == WHPX_LEVEL_RESET_STATE && whpx_irqchip_in_kernel()) {
         WHV_REGISTER_VALUE tsc_deadline = {};
 
         whpx_set_reg(cpu, WHvX64RegisterTscDeadline, tsc_deadline);
