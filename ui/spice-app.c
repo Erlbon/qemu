@@ -42,6 +42,9 @@
 static const char *tmp_dir;
 static char *app_dir;
 static char *sock_path;
+#ifdef _WIN32
+static char *tcp_port;
+#endif
 
 struct VCChardev {
     SpiceChardev parent;
@@ -130,7 +133,44 @@ static void spice_app_cleanup(void)
         tmp_dir = NULL;
     }
     g_clear_pointer(&app_dir, g_free);
+#ifdef _WIN32
+    g_clear_pointer(&tcp_port, g_free);
+#endif
 }
+
+#ifdef _WIN32
+/*
+ * spice-server has no Unix socket support on Windows: find a free TCP
+ * port on the loopback interface for the server to listen on instead.
+ */
+static char *spice_app_find_free_port(void)
+{
+    g_autoptr(GSocket) sock = NULL;
+    g_autoptr(GSocketAddress) any = NULL;
+    g_autoptr(GSocketAddress) local = NULL;
+    GError *err = NULL;
+    guint16 port = 0;
+
+    sock = g_socket_new(G_SOCKET_FAMILY_IPV4, G_SOCKET_TYPE_STREAM,
+                        G_SOCKET_PROTOCOL_TCP, &err);
+    if (sock) {
+        any = g_inet_socket_address_new_from_string("127.0.0.1", 0);
+        if (g_socket_bind(sock, any, FALSE, &err)) {
+            local = g_socket_get_local_address(sock, &err);
+        }
+    }
+    if (local) {
+        port = g_inet_socket_address_get_port(G_INET_SOCKET_ADDRESS(local));
+        g_socket_close(sock, NULL);
+    }
+    if (!port) {
+        error_report("spice-app: no free TCP port on 127.0.0.1: %s",
+                     err ? err->message : "unknown error");
+        exit(1);
+    }
+    return g_strdup_printf("%u", port);
+}
+#endif
 
 static void spice_app_display_early_init(DisplayOptions *opts)
 {
@@ -172,11 +212,18 @@ static void spice_app_display_early_init(DisplayOptions *opts)
 
     type_register_static(&char_vc_type_info);
 
-    sock_path = g_strjoin("", app_dir, "/", "spice.sock", NULL);
     qopts = qemu_opts_create(list, NULL, 0, &error_abort);
     qemu_opt_set(qopts, "disable-ticketing", "on", &error_abort);
+#ifdef _WIN32
+    tcp_port = spice_app_find_free_port();
+    qemu_opt_set(qopts, "ipv4", "on", &error_abort);
+    qemu_opt_set(qopts, "addr", "127.0.0.1", &error_abort);
+    qemu_opt_set(qopts, "port", tcp_port, &error_abort);
+#else
+    sock_path = g_strjoin("", app_dir, "/", "spice.sock", NULL);
     qemu_opt_set(qopts, "unix", "on", &error_abort);
     qemu_opt_set(qopts, "addr", sock_path, &error_abort);
+#endif
     qemu_opt_set(qopts, "image-compression", "off", &error_abort);
     qemu_opt_set(qopts, "streaming-video", "off", &error_abort);
 #ifdef HAVE_SPICE_GL
@@ -207,7 +254,11 @@ static void spice_app_display_init(DisplayState *ds, DisplayOptions *opts)
     qemu_opt_set(qopts, "mode", "control", &error_abort);
 
     qapi_free_ChardevBackend(be);
+#ifdef _WIN32
+    uri = g_strjoin("", "spice://127.0.0.1:", tcp_port, NULL);
+#else
     uri = g_strjoin("", "spice+unix://", app_dir, "/", "spice.sock", NULL);
+#endif
     info_report("Launching display with URI: %s", uri);
     g_app_info_launch_default_for_uri(uri, NULL, &err);
     if (err) {
