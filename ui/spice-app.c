@@ -243,6 +243,7 @@ static void spice_app_display_init(DisplayState *ds, DisplayOptions *opts)
     ChardevBackend *be = chr_spice_backend_new();
     QemuOpts *qopts;
     GError *err = NULL;
+    g_autoptr(GAppLaunchContext) ctx = NULL;
     gchar *uri;
 
     be->u.spiceport.data->fqdn = g_strdup("org.qemu.monitor.qmp.0");
@@ -260,7 +261,8 @@ static void spice_app_display_init(DisplayState *ds, DisplayOptions *opts)
     uri = g_strjoin("", "spice+unix://", app_dir, "/", "spice.sock", NULL);
 #endif
     info_report("Launching display with URI: %s", uri);
-    g_app_info_launch_default_for_uri(uri, NULL, &err);
+    ctx = g_app_launch_context_new();
+    g_app_info_launch_default_for_uri(uri, ctx, &err);
     if (err) {
         error_report("Failed to launch %s URI: %s", uri, err->message);
         error_report("You need a capable Spice client, "
