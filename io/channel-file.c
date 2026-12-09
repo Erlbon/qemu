@@ -223,9 +223,8 @@ static int qio_channel_file_set_blocking(QIOChannel *ioc,
                                          Error **errp)
 {
 #ifdef WIN32
-    /* not implemented */
-    error_setg_errno(errp, errno, "Failed to set FD nonblocking");
-    return -1;
+    /* CRT file descriptors have no non-blocking mode; I/O always blocks */
+    return 0;
 #else
     QIOChannelFile *fioc = QIO_CHANNEL_FILE(ioc);
 
