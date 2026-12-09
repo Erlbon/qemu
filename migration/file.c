@@ -63,7 +63,7 @@ static void file_enable_direct_io(int *flags)
 bool file_send_channel_create(gpointer opaque, Error **errp)
 {
     QIOChannelFile *ioc;
-    int flags = O_WRONLY;
+    int flags = O_WRONLY | O_BINARY;
     bool ret = true;
 
     if (migrate_direct_io()) {
@@ -103,7 +103,8 @@ QIOChannel *file_connect_outgoing(MigrationState *s,
 
     trace_migration_file_outgoing(filename);
 
-    fioc = qio_channel_file_new_path(filename, O_CREAT | O_WRONLY, 0600, errp);
+    fioc = qio_channel_file_new_path(filename, O_CREAT | O_WRONLY | O_BINARY,
+                                     0600, errp);
     if (!fioc) {
         goto out;
     }
@@ -143,7 +144,7 @@ static void file_create_incoming_channels(QIOChannel *ioc, char *filename,
 {
     int i, channels = 1;
     g_autofree QIOChannel **iocs = NULL;
-    int flags = O_RDONLY;
+    int flags = O_RDONLY | O_BINARY;
 
     if (migrate_multifd()) {
         channels += migrate_multifd_channels();
@@ -185,7 +186,7 @@ void file_connect_incoming(FileMigrationArgs *file_args, Error **errp)
 
     trace_migration_file_incoming(filename);
 
-    fioc = qio_channel_file_new_path(filename, O_RDONLY, 0, errp);
+    fioc = qio_channel_file_new_path(filename, O_RDONLY | O_BINARY, 0, errp);
     if (!fioc) {
         return;
     }
