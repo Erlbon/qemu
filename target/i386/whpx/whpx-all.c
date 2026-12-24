@@ -698,27 +698,49 @@ void whpx_set_registers(CPUState *cpu, WHPXStateLevel level)
 
         /* Interrupt / Event Registers */
 
+        /*
+         * Older builds saved a waiting interrupt as an exception. Exceptions
+         * end at vector 31, so those states can still be told apart.
+         */
+        if (env->exception_injected && env->exception_nr > 31) {
+            env->interrupt_injected = env->exception_nr;
+            env->exception_nr = -1;
+            env->exception_injected = 0;
+        }
+
         assert(whpx_register_names[idx] == WHvRegisterPendingInterruption);
-        if (!whpx_irqchip_in_kernel() &&
-            env->exception_pending) {
-            vcxt.values[idx].PendingInterruption.InterruptionPending = 1;
-            vcxt.values[idx].PendingInterruption.InterruptionVector = env->exception_nr;
-            vcxt.values[idx].PendingInterruption.DeliverErrorCode = env->has_error_code;
-            vcxt.values[idx].PendingInterruption.ErrorCode = env->error_code;
-            if (env->exception_is_int) {
-                vcxt.values[idx].PendingInterruption.InterruptionType = WHvX64PendingInterrupt;
-            } else if (env->nmi_pending) {
-                vcxt.values[idx].PendingInterruption.InterruptionType = WHvX64PendingNmi;
-            } else {
-                vcxt.values[idx].PendingInterruption.InterruptionType = WHvX64PendingException;
+        if (!whpx_irqchip_in_kernel()) {
+            WHV_X64_PENDING_INTERRUPTION_REGISTER *pending =
+                &vcxt.values[idx].PendingInterruption;
+
+            if (env->interrupt_injected >= 0) {
+                pending->InterruptionPending = 1;
+                pending->InterruptionType = WHvX64PendingInterrupt;
+                pending->InterruptionVector = env->interrupt_injected;
+            } else if (env->nmi_injected) {
+                pending->InterruptionPending = 1;
+                pending->InterruptionType = WHvX64PendingNmi;
+                pending->InterruptionVector = EXCP02_NMI;
+            } else if (env->exception_pending) {
+                pending->InterruptionPending = 1;
+                pending->InterruptionType = WHvX64PendingException;
+                pending->InterruptionVector = env->exception_nr;
+                pending->DeliverErrorCode = env->has_error_code;
+                pending->ErrorCode = env->error_code;
             }
+            /* Keeps whpx_vcpu_pre_run() from overwriting it. */
+            vcpu->interruption_pending = pending->InterruptionPending;
         }
         idx++;
 
         assert(whpx_register_names[idx] == WHvRegisterPendingEvent);
-        if (whpx_irqchip_in_kernel() &&
-            env->exception_pending) {
-            if (!env->exception_is_int) {
+        if (whpx_irqchip_in_kernel()) {
+            if (env->interrupt_injected >= 0) {
+                vcxt.values[idx].ExtIntEvent.EventPending = 1;
+                vcxt.values[idx].ExtIntEvent.EventType =
+                    WHvX64PendingEventExtInt;
+                vcxt.values[idx].ExtIntEvent.Vector = env->interrupt_injected;
+            } else if (env->exception_pending) {
                 vcxt.values[idx].ExceptionEvent.EventPending = 1;
                 vcxt.values[idx].ExceptionEvent.EventType =
                     WHvX64PendingEventException;
@@ -728,12 +750,6 @@ void whpx_set_registers(CPUState *cpu, WHPXStateLevel level)
                 vcxt.values[idx].ExceptionEvent.ErrorCode = env->error_code;
                 vcxt.values[idx].ExceptionEvent.ExceptionParameter =
                     env->exception_payload;
-            } else if (vcxt.values[idx].ExtIntEvent.EventType
-                == WHvX64PendingEventExtInt) {
-                vcxt.values[idx].ExtIntEvent.EventPending = 1;
-                vcxt.values[idx].ExtIntEvent.Vector = env->exception_nr;
-            }  else {
-                abort();
             }
         }
         idx++;
@@ -1135,29 +1151,34 @@ void whpx_get_registers(CPUState *cpu, WHPXStateLevel level)
 
     /* Interrupt / Event Registers */
 
+    env->interrupt_injected = -1;
+    env->nmi_injected = false;
+    env->exception_pending = 0;
+    /* cpu_post_load() injects any exception_nr that is not -1. */
+    if (!env->exception_injected) {
+        env->exception_nr = -1;
+    }
+
     assert(whpx_register_names[idx] == WHvRegisterPendingInterruption);
     if (!whpx_irqchip_in_kernel() &&
         vcxt.values[idx].PendingInterruption.InterruptionPending) {
-        env->exception_pending = 1;
-        env->exception_nr = 
-            vcxt.values[idx].PendingInterruption.InterruptionVector;
-        env->has_error_code =
-            vcxt.values[idx].PendingInterruption.DeliverErrorCode;
-        env->error_code =
-            vcxt.values[idx].PendingInterruption.ErrorCode;
-        if (vcxt.values[idx].PendingInterruption.InterruptionType
-            == WHvX64PendingInterrupt) {
-            env->exception_is_int = 1;
-            env->nmi_pending = 0;
-        } else if (vcxt.values[idx].PendingInterruption.InterruptionType
-            == WHvX64PendingNmi) {
-            env->exception_is_int = 0;
-            env->nmi_pending = 1;
-        } else if (vcxt.values[idx].PendingInterruption.InterruptionType
-            == WHvX64PendingException) {
-            env->exception_is_int = 0;
-            env->nmi_pending = 0;
-        } else {
+        const WHV_X64_PENDING_INTERRUPTION_REGISTER *pending =
+            &vcxt.values[idx].PendingInterruption;
+
+        switch (pending->InterruptionType) {
+        case WHvX64PendingInterrupt:
+            env->interrupt_injected = pending->InterruptionVector;
+            break;
+        case WHvX64PendingNmi:
+            env->nmi_injected = true;
+            break;
+        case WHvX64PendingException:
+            env->exception_pending = 1;
+            env->exception_nr = pending->InterruptionVector;
+            env->has_error_code = pending->DeliverErrorCode;
+            env->error_code = pending->ErrorCode;
+            break;
+        default:
             abort();
         }
     }
@@ -1166,27 +1187,20 @@ void whpx_get_registers(CPUState *cpu, WHPXStateLevel level)
     assert(whpx_register_names[idx] == WHvRegisterPendingEvent);
     if (whpx_irqchip_in_kernel() &&
         vcxt.values[idx].ExceptionEvent.EventPending) {
-        if (vcxt.values[idx].ExceptionEvent.EventType
-            == WHvX64PendingEventException) {
+        switch (vcxt.values[idx].ExceptionEvent.EventType) {
+        case WHvX64PendingEventException:
             env->exception_pending = 1;
-            env->exception_nr =
-                vcxt.values[idx].ExceptionEvent.Vector;
-            env->has_error_code = 
+            env->exception_nr = vcxt.values[idx].ExceptionEvent.Vector;
+            env->has_error_code =
                 vcxt.values[idx].ExceptionEvent.DeliverErrorCode;
-            env->error_code =
-                vcxt.values[idx].ExceptionEvent.ErrorCode;
+            env->error_code = vcxt.values[idx].ExceptionEvent.ErrorCode;
             env->exception_payload =
                 vcxt.values[idx].ExceptionEvent.ExceptionParameter;
-            env->exception_is_int = 0;
-            env->nmi_pending = 0;
-        } else if (vcxt.values[idx].ExtIntEvent.EventType
-            == WHvX64PendingEventExtInt) {
-            env->exception_pending = 1;
-            env->exception_is_int = 1;
-            env->nmi_pending = 0;
-            env->exception_nr = 
-                vcxt.values[idx].ExtIntEvent.Vector;
-        } else {
+            break;
+        case WHvX64PendingEventExtInt:
+            env->interrupt_injected = vcxt.values[idx].ExtIntEvent.Vector;
+            break;
+        default:
             abort();
         }
     }
